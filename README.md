@@ -464,7 +464,7 @@ MIT License — See LICENSE file
 
 ## 📧 Author
 
-**B.Tech III Year CSE**  
+**B.Tech IV Year CSE**  
 AITS Tirupati | 2026
 
 ---
