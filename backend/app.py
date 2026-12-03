@@ -58,9 +58,11 @@ def create_app(testing=False, initialize_database=True) -> Flask:
     from backend.routes.patient_routes import patient_bp
     from backend.routes.health_routes  import health_bp
     from backend.routes.auth_routes import auth_bp
+    from backend.routes.admin_routes import admin_bp
     app.register_blueprint(patient_bp, url_prefix="/api")
     app.register_blueprint(health_bp,  url_prefix="/api")
     app.register_blueprint(auth_bp, url_prefix="/api")
+    app.register_blueprint(admin_bp, url_prefix="/api")
 
     # Serve frontend
     from flask import render_template
