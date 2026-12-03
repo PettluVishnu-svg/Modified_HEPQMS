@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from flask import Flask
+from flask import Flask, request
 
 def create_app(testing=False, initialize_database=True) -> Flask:
     """
@@ -15,6 +15,12 @@ def create_app(testing=False, initialize_database=True) -> Flask:
         static_folder=str(project_root / "frontend" / "static"),
         static_url_path="/static"
     )
+
+    @app.after_request
+    def _disable_api_response_caching(response):
+        if request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     from backend.config import Config
     secret_key = Config.TEST_SECRET_KEY if testing else Config.SECRET_KEY

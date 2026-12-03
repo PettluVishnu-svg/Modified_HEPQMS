@@ -2,6 +2,7 @@ from flask import Blueprint, jsonify, request
 from backend.services import patient_service as svc
 from backend.services.gemini_service import suggest_priority
 from backend.security.authorization import require_permission
+from backend.security.csrf import valid_csrf_token
 from backend.security.permissions import (
     ADMIT_PATIENT,
     REGISTER_PATIENT,
@@ -19,6 +20,8 @@ patient_bp = Blueprint("patients", __name__)
 @require_permission(REQUEST_PRIORITY_SUGGESTION)
 def api_suggest_priority():
     """Use Gemini AI to suggest priority based on patient symptoms."""
+    if not valid_csrf_token():
+        return jsonify({"error": "CSRF validation failed"}), 403
     data = request.get_json() or {}
     name      = data.get("name", "").strip()
     age_str   = data.get("age", "")
@@ -43,6 +46,8 @@ def api_suggest_priority():
 @require_permission(REGISTER_PATIENT)
 def api_register_patient():
     """Register a new patient with priority."""
+    if not valid_csrf_token():
+        return jsonify({"error": "CSRF validation failed"}), 403
     data = request.get_json() or {}
     
     try:
@@ -70,6 +75,8 @@ def api_get_patients():
 @require_permission(ADMIT_PATIENT)
 def api_admit_next():
     """Admit the highest-priority patient from the queue."""
+    if not valid_csrf_token():
+        return jsonify({"error": "CSRF validation failed"}), 403
     try:
         patient = svc.admit_next_patient()
         return jsonify({
@@ -83,6 +90,8 @@ def api_admit_next():
 @require_permission(UPDATE_PRIORITY)
 def api_update_priority(patient_id):
     """Update a patient's priority."""
+    if not valid_csrf_token():
+        return jsonify({"error": "CSRF validation failed"}), 403
     data = request.get_json() or {}
     
     try:
@@ -98,6 +107,8 @@ def api_update_priority(patient_id):
 @require_permission(REMOVE_PATIENT)
 def api_delete_patient(patient_id):
     """Remove a patient from the queue."""
+    if not valid_csrf_token():
+        return jsonify({"error": "CSRF validation failed"}), 403
     found = svc.remove_patient(patient_id)
     if not found:
         return jsonify({"error": "Patient not found"}), 404
