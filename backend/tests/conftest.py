@@ -1,43 +1,93 @@
+import uuid
+
 import pytest
+import psycopg2
+
 from backend.app import create_app
-from backend.database.connection import init_test_pool, execute_schema, get_conn, release_conn
+from backend.config import Config
+from backend.database.connection import (
+    execute_schema,
+    get_test_conn,
+    init_test_pool,
+    release_test_conn,
+    verify_test_database_target,
+)
 from backend.services import patient_service as svc
+from backend.services.auth_service import login_user
+from backend.services.user_service import create_user
+
 
 @pytest.fixture(scope="session")
-def app():
-    """Create Flask test app using test DB."""
-    application = create_app(testing=True)
-    yield application
+def db():
+    """Initialize only the verified isolated test database for integration tests."""
+    if not Config.TEST_SECRET_KEY:
+        raise RuntimeError(
+            "Database integration tests require TEST_FLASK_SECRET_KEY; "
+            "configure a test-only Flask secret before running them."
+        )
 
-@pytest.fixture(scope="session")
-def setup_test_db(app):
-    """Create schema in test DB once per session."""
-    execute_schema()
+    verify_test_database_target()
+    try:
+        init_test_pool()
+        execute_schema()
+    except psycopg2.OperationalError as exc:
+        raise RuntimeError(
+            "Database integration tests require a reachable isolated PostgreSQL "
+            "database configured by TEST_DB_NAME; no production database was used."
+        ) from exc
+
     yield
-    # Teardown: drop all tables in test DB after session
-    conn = get_conn()
+
+    # Cleanup is reached only after the isolated target was verified above.
+    conn = get_test_conn()
     try:
         with conn.cursor() as cur:
             cur.execute("DROP TABLE IF EXISTS audit_log, patients CASCADE")
         conn.commit()
     finally:
-        release_conn(conn)
+        release_test_conn(conn)
 
-@pytest.fixture(autouse=True)
-def clean_db(setup_test_db):
-    """Truncate tables and reset heap before every test."""
-    conn = get_conn()
+
+@pytest.fixture(scope="session")
+def app(db):
+    """Create a test app without initializing a second database pool."""
+    return create_app(testing=True, initialize_database=False)
+
+
+@pytest.fixture(scope="session")
+def api_user(db):
+    """Create the Doctor identity used by authenticated patient API tests."""
+    user = create_user(f"api_{uuid.uuid4().hex[:12]}", "correct-password", "Doctor")
+    yield user
+
+    conn = get_test_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM user_sessions WHERE user_id = %s", (user.id,))
+            cur.execute("DELETE FROM users WHERE id = %s", (user.id,))
+        conn.commit()
+    finally:
+        release_test_conn(conn)
+
+
+@pytest.fixture
+def clean_db(db):
+    """Reset database-backed state using the verified test database."""
+    conn = get_test_conn()
     try:
         with conn.cursor() as cur:
             cur.execute("TRUNCATE TABLE audit_log, patients RESTART IDENTITY CASCADE")
         conn.commit()
     finally:
-        release_conn(conn)
-    svc._queue.__init__()   # reset in-memory heap
+        release_test_conn(conn)
+    svc._queue.__init__()
 
 @pytest.fixture
-def client(app):
-    return app.test_client()
+def client(app, api_user):
+    raw_token, _session, _user = login_user(api_user.username, "correct-password")
+    test_client = app.test_client()
+    test_client.set_cookie("heqms_session", raw_token, path="/api")
+    return test_client
 
 @pytest.fixture
 def make_patient_dict():

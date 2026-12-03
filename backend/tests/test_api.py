@@ -1,13 +1,14 @@
 import pytest
 import json
 
+pytestmark = pytest.mark.db
+
 def test_health_endpoint_returns_ok(client, clean_db):
     """Test GET /api/health returns 200 with status ok."""
     resp = client.get("/api/health")
     assert resp.status_code == 200
     data = resp.get_json()
-    assert data["status"] == "ok"
-    assert "queue_size" in data
+    assert data == {"status": "ok"}
 
 def test_register_patient_returns_201(client, clean_db, make_patient_dict):
     """Test POST /api/patients returns 201 on success."""

@@ -81,10 +81,11 @@ def _apply_waiting_aging() -> int:
 def rebuild_heap() -> None:
     """
     Load all waiting patients from PostgreSQL and insert into the in-memory heap.
-    Also applies wait-time aging before rebuilding so stale queues are refreshed.
+
+    This function is intentionally read-only. Persisted waiting-time aging is
+    performed explicitly by mutation workflows before they rebuild the heap.
     """
     global _queue
-    _apply_waiting_aging()
     _queue = HospitalPriorityQueue()
     conn = get_conn()
     try:
@@ -115,8 +116,6 @@ def register_patient(
     Validate, write to PostgreSQL, insert into heap, write audit log.
     Returns the created Patient. Raises ValueError on validation failure.
     """
-    rebuild_heap()
-
     if not name or not name.strip():
         raise ValueError("Name is required")
     if not 1 <= age <= 120:
@@ -127,6 +126,9 @@ def register_patient(
         raise ValueError("Condition is required")
     if not 1 <= priority <= 5:
         raise ValueError("Priority must be 1-5")
+
+    _apply_waiting_aging()
+    rebuild_heap()
 
     patient = Patient(
         id=str(uuid.uuid4()),
@@ -181,6 +183,11 @@ def admit_next_patient() -> Patient:
     if _queue.is_empty():
         raise IndexError("Queue is empty")
 
+    _apply_waiting_aging()
+    rebuild_heap()
+    if _queue.is_empty():
+        raise IndexError("Queue is empty")
+
     patient = _queue.extract_max()
     patient.status = "admitted"
     patient.admitted_at = datetime.now(timezone.utc).isoformat()
@@ -210,9 +217,16 @@ def update_priority(patient_id: str, new_priority: int) -> bool:
     Returns True if patient found, False otherwise.
     Raises ValueError if new_priority not 1-5.
     """
-    rebuild_heap()
     if not 1 <= new_priority <= 5:
         raise ValueError("Priority must be 1-5")
+
+    # Avoid aging for an invalid/nonexistent update request.
+    rebuild_heap()
+    if not any(patient.id == patient_id for patient in _queue.to_sorted_list()):
+        return False
+
+    _apply_waiting_aging()
+    rebuild_heap()
 
     old_priority = None
     for patient in _queue.to_sorted_list():
@@ -262,6 +276,12 @@ def remove_patient(patient_id: str) -> bool:
     Remove patient from heap and mark status='removed' in DB.
     Returns True if found, False otherwise.
     """
+    # Avoid aging for a nonexistent removal request.
+    rebuild_heap()
+    if not any(patient.id == patient_id for patient in _queue.to_sorted_list()):
+        return False
+
+    _apply_waiting_aging()
     rebuild_heap()
     found = _queue.remove(patient_id)
     if not found:
@@ -332,7 +352,6 @@ def get_stats() -> dict:
 
 def get_history() -> list:
     """Return all admitted patients from DB ordered by admitted_at desc."""
-    rebuild_heap()
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -350,7 +369,6 @@ def get_history() -> list:
 
 def get_all_patients_db() -> list:
     """Return ALL patients from DB (all statuses) for audit/admin use."""
-    rebuild_heap()
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:

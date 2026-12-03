@@ -2,6 +2,8 @@ import pytest
 from backend.models.priority_queue import HospitalPriorityQueue
 from backend.models.patient import Patient, PRIORITY_LABELS
 
+pytestmark = pytest.mark.no_db
+
 @pytest.fixture
 def pq():
     return HospitalPriorityQueue()

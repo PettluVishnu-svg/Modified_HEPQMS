@@ -1,10 +1,22 @@
 from flask import Blueprint, jsonify, request
 from backend.services import patient_service as svc
 from backend.services.gemini_service import suggest_priority
+from backend.security.authorization import require_permission
+from backend.security.permissions import (
+    ADMIT_PATIENT,
+    REGISTER_PATIENT,
+    REMOVE_PATIENT,
+    REQUEST_PRIORITY_SUGGESTION,
+    UPDATE_PRIORITY,
+    VIEW_HISTORY,
+    VIEW_QUEUE,
+    VIEW_STATISTICS,
+)
 
 patient_bp = Blueprint("patients", __name__)
 
 @patient_bp.route("/suggest-priority", methods=["POST"])
+@require_permission(REQUEST_PRIORITY_SUGGESTION)
 def api_suggest_priority():
     """Use Gemini AI to suggest priority based on patient symptoms."""
     data = request.get_json() or {}
@@ -28,6 +40,7 @@ def api_suggest_priority():
     return jsonify(result), 200
 
 @patient_bp.route("/patients", methods=["POST"])
+@require_permission(REGISTER_PATIENT)
 def api_register_patient():
     """Register a new patient with priority."""
     data = request.get_json() or {}
@@ -47,12 +60,14 @@ def api_register_patient():
         return jsonify({"error": str(e)}), 400
 
 @patient_bp.route("/patients", methods=["GET"])
+@require_permission(VIEW_QUEUE)
 def api_get_patients():
     """Get all waiting patients sorted by priority."""
     patients = svc.get_waiting_queue()
     return jsonify({"patients": patients, "count": len(patients)}), 200
 
 @patient_bp.route("/patients/admit-next", methods=["POST"])
+@require_permission(ADMIT_PATIENT)
 def api_admit_next():
     """Admit the highest-priority patient from the queue."""
     try:
@@ -65,6 +80,7 @@ def api_admit_next():
         return jsonify({"error": "Queue is empty"}), 404
 
 @patient_bp.route("/patients/<patient_id>/priority", methods=["PUT"])
+@require_permission(UPDATE_PRIORITY)
 def api_update_priority(patient_id):
     """Update a patient's priority."""
     data = request.get_json() or {}
@@ -79,6 +95,7 @@ def api_update_priority(patient_id):
         return jsonify({"error": str(e)}), 400
 
 @patient_bp.route("/patients/<patient_id>", methods=["DELETE"])
+@require_permission(REMOVE_PATIENT)
 def api_delete_patient(patient_id):
     """Remove a patient from the queue."""
     found = svc.remove_patient(patient_id)
@@ -87,11 +104,13 @@ def api_delete_patient(patient_id):
     return jsonify({"success": True}), 200
 
 @patient_bp.route("/stats", methods=["GET"])
+@require_permission(VIEW_STATISTICS)
 def api_stats():
     """Get system statistics."""
     return jsonify(svc.get_stats()), 200
 
 @patient_bp.route("/history", methods=["GET"])
+@require_permission(VIEW_HISTORY)
 def api_history():
     """Get history of admitted patients."""
     history = svc.get_history()
@@ -99,5 +118,5 @@ def api_history():
 
 @patient_bp.route("/patients/all", methods=["GET"])
 def api_all_patients():
-    """Get all patients regardless of status (admin/debug)."""
-    return jsonify({"patients": svc.get_all_patients_db()}), 200
+    """This diagnostic endpoint is intentionally unavailable to every role."""
+    return jsonify({"error": "Endpoint not found"}), 404

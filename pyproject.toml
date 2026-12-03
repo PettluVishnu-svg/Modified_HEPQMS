@@ -1,2 +1,8 @@
 [tool.vercel]
 entrypoint = "backend.run:app"
+
+[tool.pytest.ini_options]
+markers = [
+    "no_db: test that does not require PostgreSQL",
+    "db: test that requires the isolated PostgreSQL test database",
+]

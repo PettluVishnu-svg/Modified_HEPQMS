@@ -3,6 +3,8 @@ from backend.services import patient_service as svc
 from backend.database.connection import get_conn, release_conn
 from psycopg2.extras import RealDictCursor
 
+pytestmark = pytest.mark.db
+
 def test_register_patient_persists_to_db(clean_db):
     """Test that register_patient() writes to database."""
     patient = svc.register_patient("John Doe", 35, "Male", "chest pain", 4)
@@ -112,3 +114,83 @@ def test_remove_patient_sets_db_status_removed(clean_db):
         assert row["status"] == "removed"
     finally:
         release_conn(conn)
+
+
+def test_read_paths_do_not_persist_waiting_aging_or_audit(clean_db):
+    patient = svc.register_patient("Aged", 35, "Other", "test", 1)
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE patients
+                SET arrival_time = NOW() - (%s * INTERVAL '1 minute')
+                WHERE id = %s
+                """,
+                (svc.AGING_INTERVAL_MINUTES * 2 + 1, patient.id),
+            )
+            cur.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'auto_age_priority'"
+            )
+            audit_before = cur.fetchone()[0]
+        conn.commit()
+    finally:
+        release_conn(conn)
+
+    svc.get_waiting_queue()
+    svc.get_stats()
+    svc.get_history()
+
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT priority FROM patients WHERE id = %s", (patient.id,))
+            priority = cur.fetchone()[0]
+            cur.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'auto_age_priority'"
+            )
+            audit_after = cur.fetchone()[0]
+        assert priority == 1
+        assert audit_after == audit_before
+    finally:
+        release_conn(conn)
+
+
+def test_valid_mutation_applies_aging_once_and_preserves_order(clean_db):
+    aged = svc.register_patient("Aged", 35, "Other", "test", 1)
+    current = svc.register_patient("Current", 35, "Other", "test", 4)
+
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE patients
+                SET arrival_time = NOW() - (%s * INTERVAL '1 minute')
+                WHERE id = %s
+                """,
+                (svc.AGING_INTERVAL_MINUTES * 2 + 1, aged.id),
+            )
+        conn.commit()
+    finally:
+        release_conn(conn)
+
+    assert svc.update_priority(current.id, 4) is True
+
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT priority FROM patients WHERE id = %s", (aged.id,))
+            assert cur.fetchone()[0] == 3
+            cur.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE patient_id = %s AND action = 'auto_age_priority'",
+                (aged.id,),
+            )
+            assert cur.fetchone()[0] == 1
+    finally:
+        release_conn(conn)
+
+    queue = svc.get_waiting_queue()
+    assert [item["priority"] for item in queue] == sorted(
+        (item["priority"] for item in queue), reverse=True
+    )

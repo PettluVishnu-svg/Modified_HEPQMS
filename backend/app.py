@@ -1,9 +1,8 @@
 from pathlib import Path
 
 from flask import Flask
-from flask_cors import CORS
 
-def create_app(testing=False) -> Flask:
+def create_app(testing=False, initialize_database=True) -> Flask:
     """
     Flask application factory.
     Args:
@@ -18,28 +17,50 @@ def create_app(testing=False) -> Flask:
     )
 
     from backend.config import Config
-    app.secret_key = Config.SECRET_KEY
+    secret_key = Config.TEST_SECRET_KEY if testing else Config.SECRET_KEY
+    if not secret_key:
+        required_key = "TEST_FLASK_SECRET_KEY" if testing else "FLASK_SECRET_KEY"
+        raise RuntimeError(
+            f"{required_key} must be configured before starting the application."
+        )
+    app.secret_key = secret_key
 
-    CORS(app)
+    if not testing and not Config.AUTH_COOKIE_SECURE:
+        raise RuntimeError(
+            "AUTH_COOKIE_SECURE must be true for every non-testing application."
+        )
 
-    # Initialize DB pool
-    from backend.database.connection import init_pool, init_test_pool, execute_schema
-    if testing:
-        init_test_pool()
-    else:
-        init_pool()
-    execute_schema()
+    app.config.update(
+        AUTH_COOKIE_NAME=Config.AUTH_COOKIE_NAME,
+        AUTH_COOKIE_HTTPONLY=Config.AUTH_COOKIE_HTTPONLY,
+        AUTH_COOKIE_SECURE=False if testing else True,
+        AUTH_COOKIE_SAMESITE=Config.AUTH_COOKIE_SAMESITE,
+        AUTH_COOKIE_PATH=Config.AUTH_COOKIE_PATH,
+        AUTH_COOKIE_MAX_AGE=Config.AUTH_COOKIE_MAX_AGE,
+        AUTH_CSRF_MAX_AGE=Config.AUTH_CSRF_MAX_AGE,
+    )
+
+    if initialize_database:
+        # Initialize DB pool. Migrations are deliberately not run at startup.
+        from backend.database.connection import init_pool, init_test_pool, execute_schema
+        if testing:
+            init_test_pool()
+        else:
+            init_pool()
+        execute_schema()
 
     # Rebuild in-memory heap from DB
-    if not testing:
+    if not testing and initialize_database:
         from backend.services.patient_service import rebuild_heap
         rebuild_heap()
 
     # Register blueprints
     from backend.routes.patient_routes import patient_bp
     from backend.routes.health_routes  import health_bp
+    from backend.routes.auth_routes import auth_bp
     app.register_blueprint(patient_bp, url_prefix="/api")
     app.register_blueprint(health_bp,  url_prefix="/api")
+    app.register_blueprint(auth_bp, url_prefix="/api")
 
     # Serve frontend
     from flask import render_template
