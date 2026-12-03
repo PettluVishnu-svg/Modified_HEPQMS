@@ -1,46 +1,18 @@
-import secrets
-
 from flask import Blueprint, current_app, jsonify, request
-from itsdangerous import BadSignature, BadTimeSignature, URLSafeTimedSerializer
 
 from backend.services.auth_service import (
     get_current_user,
     login_user,
     logout_user,
 )
+from backend.security.csrf import new_csrf_token, valid_csrf_token
 
 
 auth_bp = Blueprint("auth", __name__)
-CSRF_HEADER = "X-CSRF-Token"
-CSRF_SALT = "heqms-auth-csrf"
-
-
 @auth_bp.after_request
 def _disable_auth_response_caching(response):
     response.headers["Cache-Control"] = "no-store"
     return response
-
-
-def _csrf_serializer():
-    return URLSafeTimedSerializer(current_app.secret_key, salt=CSRF_SALT)
-
-
-def _new_csrf_token():
-    return _csrf_serializer().dumps({"nonce": secrets.token_urlsafe(32)})
-
-
-def _valid_csrf_token():
-    token = request.headers.get(CSRF_HEADER, "")
-    if not token:
-        return False
-    try:
-        payload = _csrf_serializer().loads(
-            token,
-            max_age=current_app.config["AUTH_CSRF_MAX_AGE"],
-        )
-        return isinstance(payload, dict) and isinstance(payload.get("nonce"), str)
-    except (BadSignature, BadTimeSignature, TypeError, ValueError):
-        return False
 
 
 def _cookie_options():
@@ -66,14 +38,14 @@ def _clear_auth_cookie(response):
 @auth_bp.route("/auth/csrf", methods=["GET"])
 def csrf_token():
     return jsonify({
-        "csrf_token": _new_csrf_token(),
+        "csrf_token": new_csrf_token(),
         "expires_in": current_app.config["AUTH_CSRF_MAX_AGE"],
     }), 200
 
 
 @auth_bp.route("/auth/login", methods=["POST"])
 def api_login():
-    if not _valid_csrf_token():
+    if not valid_csrf_token():
         return jsonify({"error": "CSRF validation failed"}), 403
 
     if not request.is_json:
@@ -113,7 +85,7 @@ def api_current_user():
 
 @auth_bp.route("/auth/logout", methods=["POST"])
 def api_logout():
-    if not _valid_csrf_token():
+    if not valid_csrf_token():
         return jsonify({"error": "CSRF validation failed"}), 403
 
     raw_token = request.cookies.get(current_app.config["AUTH_COOKIE_NAME"])
