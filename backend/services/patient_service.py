@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from psycopg2.extras import RealDictCursor
 
-from backend.database.connection import get_conn, release_conn
+from backend.database.connection import connection_scope
 from backend.models.patient import Patient, PRIORITY_LABELS
 from backend.models.priority_queue import HospitalPriorityQueue
 
@@ -32,9 +32,8 @@ def _apply_waiting_aging() -> int:
     Escalate waiting patients based on time spent in queue.
     Every AGING_INTERVAL_MINUTES adds one priority level, capped at 5.
     """
-    conn = get_conn()
     updated = 0
-    try:
+    with connection_scope() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
@@ -74,8 +73,6 @@ def _apply_waiting_aging() -> int:
                 updated += 1
         conn.commit()
         return updated
-    finally:
-        release_conn(conn)
 
 
 def rebuild_heap() -> None:
@@ -87,8 +84,7 @@ def rebuild_heap() -> None:
     """
     global _queue
     _queue = HospitalPriorityQueue()
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
@@ -99,8 +95,6 @@ def rebuild_heap() -> None:
             )
             for row in cur.fetchall():
                 _queue.insert(Patient.from_row(row))
-    finally:
-        release_conn(conn)
 
 
 def register_patient(
@@ -144,8 +138,7 @@ def register_patient(
         status="waiting",
     )
 
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -161,8 +154,6 @@ def register_patient(
             )
             _write_audit(cur, patient.id, "register", None, priority, "Patient registered")
         conn.commit()
-    finally:
-        release_conn(conn)
 
     _queue.insert(patient)
     return patient
@@ -192,8 +183,7 @@ def admit_next_patient() -> Patient:
     patient.status = "admitted"
     patient.admitted_at = datetime.now(timezone.utc).isoformat()
 
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -205,8 +195,6 @@ def admit_next_patient() -> Patient:
             )
             _write_audit(cur, patient.id, "admit", patient.priority, None, "Patient admitted")
         conn.commit()
-    finally:
-        release_conn(conn)
 
     return patient
 
@@ -240,8 +228,7 @@ def update_priority(patient_id: str, new_priority: int) -> bool:
     if not found:
         return False
 
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -265,8 +252,6 @@ def update_priority(patient_id: str, new_priority: int) -> bool:
                 "Priority updated",
             )
         conn.commit()
-    finally:
-        release_conn(conn)
 
     return True
 
@@ -287,14 +272,11 @@ def remove_patient(patient_id: str) -> bool:
     if not found:
         return False
 
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE patients SET status = 'removed' WHERE id = %s", (patient_id,))
             _write_audit(cur, patient_id, "remove", None, None, "Patient removed")
         conn.commit()
-    finally:
-        release_conn(conn)
 
     return True
 
@@ -305,8 +287,7 @@ def get_stats() -> dict:
     Returns: total, by_priority counts, avg_wait_minutes, treated_today.
     """
     rebuild_heap()
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
@@ -346,14 +327,11 @@ def get_stats() -> dict:
             "treated_today": int(treated["treated"] or 0),
             "queue_size": _queue.size(),
         }
-    finally:
-        release_conn(conn)
 
 
 def get_history() -> list:
     """Return all admitted patients from DB ordered by admitted_at desc."""
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 """
@@ -363,19 +341,14 @@ def get_history() -> list:
                 """
             )
             return [Patient.from_row(row).to_dict() for row in cur.fetchall()]
-    finally:
-        release_conn(conn)
 
 
 def get_all_patients_db() -> list:
     """Return ALL patients from DB (all statuses) for audit/admin use."""
-    conn = get_conn()
-    try:
+    with connection_scope() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM patients ORDER BY arrival_time DESC")
             return [Patient.from_row(row).to_dict() for row in cur.fetchall()]
-    finally:
-        release_conn(conn)
 
 
 def _write_audit(cur, patient_id, action, old_priority, new_priority, notes):

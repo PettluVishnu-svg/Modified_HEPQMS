@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 from psycopg2 import pool as pg_pool
 from backend.config import Config
 import psycopg2.extras
@@ -218,6 +220,43 @@ def release_test_conn(conn):
 def release_production_conn(conn):
     """Return a connection explicitly to the production/development pool."""
     _get_named_pool("production").putconn(conn)
+
+
+@contextmanager
+def connection_scope(pool_name=None):
+    """Acquire, clean up, and release one connection safely.
+
+    The selected pool name is captured before acquisition so a later change to
+    the legacy active-pool selector cannot redirect this connection's release.
+    Callers own commit decisions; this scope rolls back on failure and resets
+    any unfinished transaction before returning the connection to its pool.
+    """
+    selected_name = pool_name or _active_pool_name
+    if selected_name is None:
+        raise RuntimeError("No database connection pool is initialized.")
+
+    conn = None
+    try:
+        conn = get_conn(selected_name)
+    except BaseException:
+        # Acquisition failed, so there is no connection to release.
+        raise
+
+    try:
+        yield conn
+    except BaseException:
+        try:
+            conn.rollback()
+        finally:
+            release_conn(conn, pool_name=selected_name)
+        raise
+    else:
+        try:
+            # A committed transaction is already complete; otherwise this
+            # clears read-only or otherwise unfinished work before release.
+            conn.rollback()
+        finally:
+            release_conn(conn, pool_name=selected_name)
 
 def execute_schema():
     """Run schema.sql against the current pool's database."""
